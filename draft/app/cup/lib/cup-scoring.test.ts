@@ -1,12 +1,18 @@
 /* Location: app/cup/lib/cup-scoring.test.ts */
 
 import { describe, expect, it } from 'vitest';
-import { buildGameweekPointsMap, type PlayerPointsRow, scoreSubmission } from './cup-scoring';
+import {
+    buildGameweekPointsMap,
+    buildPlayerNameMap,
+    buildRevealedPicks,
+    type PlayerPointsRow,
+    scoreSubmission,
+} from './cup-scoring';
 
 const ROWS: PlayerPointsRow[] = [
-    { playerCode: 10, 'gw-24': 6, 'gw-25': 2 },
-    { playerCode: 11, 'gw-24': '4', 'gw-24-b': '3' }, // double gameweek, string values
-    { playerCode: 12, 'gw-25': 9 },
+    { playerCode: 10, webName: 'Salah', 'gw-24': 6, 'gw-25': 2 },
+    { playerCode: 11, webName: ' Saka ', 'gw-24': '4', 'gw-24-b': '3' }, // double gameweek, string values
+    { playerCode: 12, webName: '   ', 'gw-25': 9 },
 ];
 
 describe('buildGameweekPointsMap', () => {
@@ -19,6 +25,26 @@ describe('buildGameweekPointsMap', () => {
     it('sums the double-gameweek second value', () => {
         const map = buildGameweekPointsMap(ROWS, 24);
         expect(map.get(11)).toBe(7); // 4 + 3
+    });
+});
+
+describe('buildPlayerNameMap and buildRevealedPicks', () => {
+    it('maps numeric player codes to trimmed webName and skips blank names', () => {
+        const names = buildPlayerNameMap([...ROWS, { playerCode: '13' as unknown as number, webName: 'Palmer' }]);
+        expect(names.get(10)).toBe('Salah');
+        expect(names.get(11)).toBe('Saka');
+        expect(names.has(12)).toBe(false);
+        expect(names.get(13)).toBe('Palmer');
+    });
+
+    it('resolves picks in rank order with fallback #code and zero points for unknown codes', () => {
+        const names = buildPlayerNameMap(ROWS);
+        const points = buildGameweekPointsMap(ROWS, 24);
+        expect(buildRevealedPicks([11, 10, 999], names, points)).toEqual([
+            { code: 11, name: 'Saka', points: 7 },
+            { code: 10, name: 'Salah', points: 6 },
+            { code: 999, name: '#999', points: 0 },
+        ]);
     });
 });
 
