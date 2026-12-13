@@ -1,0 +1,3 @@
+{
+    "install": "mkdir -p \"$HOME/.local/bin\" && (sed -i '/case \\$- in/,/esac/d' \"$HOME/.bashrc\" 2>/dev/null || true) && (grep -qxF 'export PATH=\"$HOME/.local/bin:$PATH\"' \"$HOME/.bashrc\" 2>/dev/null || echo 'export PATH=\"$HOME/.local/bin:$PATH\"' >> \"$HOME/.bashrc\") && corepack enable --install-directory \"$HOME/.local/bin\" && PATH=\"$HOME/.local/bin:$PATH\" CI=true COREPACK_ENABLE_DOWNLOAD_PROMPT=0 yarn install --immutable"
+}
