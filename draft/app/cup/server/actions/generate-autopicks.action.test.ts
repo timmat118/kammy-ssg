@@ -47,6 +47,7 @@ const CUP_TAB = [
 const USER_TEAMS_TAB = [
     ['User ID', 'User Name', 'Team Name', 'Division ID', 'Last Updated'],
     ['ann', 'Ann', 'Ann FC', 'premierLeague', '2026-08-01'],
+    ['bob', 'Bob', 'Bob FC', 'premierLeague', '2026-08-01'],
 ];
 
 const DIVISIONS_TAB = [
@@ -54,9 +55,15 @@ const DIVISIONS_TAB = [
     ['premierLeague', 'premierLeague', 'Premier League', 1, 'premier-league', 'FALSE', 'TRUE', 'TRUE'],
 ];
 
+const CUP_BRACKET_TAB = [
+    ['Stage', 'Tie', 'Home', 'Away', 'HomeAggregate', 'AwayAggregate', 'Winner', 'Gameweek'],
+    ['r16', '0', 'ann', 'cat', '', '', '', ''],
+];
+
 const { handlers, store } = sheetHandlers({
     CupConfig: CUP_CONFIG_TAB,
     Cup: CUP_TAB,
+    CupBracket: CUP_BRACKET_TAB,
     UserTeams: USER_TEAMS_TAB,
     Divisions: DIVISIONS_TAB,
 });
@@ -107,10 +114,10 @@ describe('generateAutopicksAction', () => {
         expect(result.error).toMatch(/still open for submissions/i);
     });
 
-    // The round's own gameweek (GW3) has no division document yet; GW2's does.
-    // Autopicks must generate from that earlier squad, not skip the manager as
-    // "no squad found" — the same squad the picker and submit agree on.
-    it('generates a team from the most recent earlier squad when the round has no document yet', async () => {
+    // The round's own gameweek (GW3, R16) has no division document yet; GW2's does.
+    // Autopicks must generate from that earlier squad, and ONLY for managers on
+    // the R16 bracket (ann is in R16; bob was eliminated and must not be autopicked).
+    it('generates a team from the most recent earlier squad and skips eliminated managers in knockout rounds', async () => {
         await dataCache.get(CACHE_KEYS.FPL.EVENTS, async () => [
             {
                 fplEvent: { id: 3, deadline_time: '2020-01-02T00:00:00Z', finished: true },
@@ -134,6 +141,14 @@ describe('generateAutopicksAction', () => {
                         mid_0: slot(104, 'Delta', 'mid'),
                     },
                 },
+                bob: {
+                    roster: {
+                        gk_0: slot(201, 'Echo', 'gk'),
+                        cb_0: slot(202, 'Foxtrot', 'cb'),
+                        fb_0: slot(203, 'Golf', 'fb'),
+                        mid_0: slot(204, 'Hotel', 'mid'),
+                    },
+                },
             } as unknown as RosterByManagerId,
             metadata: {
                 createdAt: '2026-01-01T00:00:00.000Z',
@@ -148,6 +163,154 @@ describe('generateAutopicksAction', () => {
         expect(result.success).toBe(true);
         expect(result.message).toContain('Autopicked 1: ann');
         expect(store.values('Cup').some((row) => row.includes('ann'))).toBe(true);
+        expect(store.values('Cup').some((row) => row.includes('bob'))).toBe(false);
+    });
+
+    it('refuses knockout autopicks when the bracket has not been drawn yet', async () => {
+        await dataCache.get(CACHE_KEYS.FPL.EVENTS, async () => [
+            {
+                fplEvent: { id: 5, deadline_time: '2020-01-02T00:00:00Z', finished: true },
+                start: new Date('2020-01-01T00:00:00Z'),
+                end: new Date('2020-01-02T00:00:00Z'),
+            },
+        ]);
+
+        const result = await generateAutopicksAction({ gameweek: 5 }); // QF has no ties yet
+
+        expect(result.success).toBe(false);
+        expect(result.error).toMatch(/no quarter final ties on the bracket/i);
+    });
+
+    it('skips bye sides and already-resolved ties in knockout autopicks', async () => {
+        store.append('CupBracket', [
+            ['qf', '0', 'ann', '', '', '', '', ''], // bye side: no opponent
+            ['qf', '1', 'bob', 'cat', '20', '10', 'bob', ''], // already resolved
+        ]);
+        await dataCache.get(CACHE_KEYS.FPL.EVENTS, async () => [
+            {
+                fplEvent: { id: 5, deadline_time: '2020-01-02T00:00:00Z', finished: true },
+                start: new Date('2020-01-01T00:00:00Z'),
+                end: new Date('2020-01-02T00:00:00Z'),
+            },
+        ]);
+
+        const result = await generateAutopicksAction({ gameweek: 5 });
+
+        expect(result.success).toBe(true);
+        expect(result.message).toMatch(/everyone has submitted/i);
+        expect(store.values('Cup')).toHaveLength(1); // header only, nobody autopicked
+    });
+
+    it('refuses autopicks for a play-off gameweek whose ties are all resolved', async () => {
+        store.append('CupBracket', [['playoff', '0', 'ann', 'bob', '15', '10', 'ann', '11']]);
+        await dataCache.get(CACHE_KEYS.FPL.EVENTS, async () => [
+            {
+                fplEvent: { id: 11, deadline_time: '2020-01-02T00:00:00Z', finished: true },
+                start: new Date('2020-01-01T00:00:00Z'),
+                end: new Date('2020-01-02T00:00:00Z'),
+            },
+        ]);
+
+        const result = await generateAutopicksAction({ gameweek: 11 });
+
+        expect(result.success).toBe(false);
+        expect(result.error).toMatch(/not part of the cup/i);
+    });
+
+    it('autopicks all eligible managers in a league-stage gameweek even when CupBracket is empty', async () => {
+        store.values('CupBracket').splice(1);
+        await dataCache.get(CACHE_KEYS.FPL.EVENTS, async () => [
+            {
+                fplEvent: { id: 1, deadline_time: '2020-01-02T00:00:00Z', finished: true },
+                start: new Date('2020-01-01T00:00:00Z'),
+                end: new Date('2020-01-02T00:00:00Z'),
+            },
+        ]);
+        const slot = (playerCode: number, playerName: string, playerPosition: string) => ({
+            player: { playerCode, playerName, playerPosition },
+        });
+        await createDivisionTeamsDocument({
+            divisionId: 'premierLeague',
+            gameweek: 1,
+            lastUpdated: '2026-01-01T00:00:00.000Z',
+            teams: {
+                ann: {
+                    roster: {
+                        gk_0: slot(101, 'Alpha', 'gk'),
+                        cb_0: slot(102, 'Bravo', 'cb'),
+                        fb_0: slot(103, 'Charlie', 'fb'),
+                        mid_0: slot(104, 'Delta', 'mid'),
+                    },
+                },
+                bob: {
+                    roster: {
+                        gk_0: slot(201, 'Echo', 'gk'),
+                        cb_0: slot(202, 'Foxtrot', 'cb'),
+                        fb_0: slot(203, 'Golf', 'fb'),
+                        mid_0: slot(204, 'Hotel', 'mid'),
+                    },
+                },
+            } as unknown as RosterByManagerId,
+            metadata: {
+                createdAt: '2026-01-01T00:00:00.000Z',
+                updatedAt: '2026-01-01T00:00:00.000Z',
+                pointsLastUpdated: null,
+                pointsLastGameweek: null,
+            },
+        } as DivisionTeamsDocument);
+
+        const result = await generateAutopicksAction({ gameweek: 1 });
+
+        expect(result.success).toBe(true);
+        expect(result.message).toContain('Autopicked 2: ann, bob');
+    });
+
+    it('supports autopicks for an open play-off gameweek', async () => {
+        store.append('CupBracket', [['playoff', '0', 'ann', 'bob', '', '', '', '11']]);
+        await dataCache.get(CACHE_KEYS.FPL.EVENTS, async () => [
+            {
+                fplEvent: { id: 11, deadline_time: '2020-01-02T00:00:00Z', finished: true },
+                start: new Date('2020-01-01T00:00:00Z'),
+                end: new Date('2020-01-02T00:00:00Z'),
+            },
+        ]);
+        const slot = (playerCode: number, playerName: string, playerPosition: string) => ({
+            player: { playerCode, playerName, playerPosition },
+        });
+        await createDivisionTeamsDocument({
+            divisionId: 'premierLeague',
+            gameweek: 10,
+            lastUpdated: '2026-01-01T00:00:00.000Z',
+            teams: {
+                ann: {
+                    roster: {
+                        gk_0: slot(101, 'Alpha', 'gk'),
+                        cb_0: slot(102, 'Bravo', 'cb'),
+                        fb_0: slot(103, 'Charlie', 'fb'),
+                        mid_0: slot(104, 'Delta', 'mid'),
+                    },
+                },
+                bob: {
+                    roster: {
+                        gk_0: slot(201, 'Echo', 'gk'),
+                        cb_0: slot(202, 'Foxtrot', 'cb'),
+                        fb_0: slot(203, 'Golf', 'fb'),
+                        mid_0: slot(204, 'Hotel', 'mid'),
+                    },
+                },
+            } as unknown as RosterByManagerId,
+            metadata: {
+                createdAt: '2026-01-01T00:00:00.000Z',
+                updatedAt: '2026-01-01T00:00:00.000Z',
+                pointsLastUpdated: null,
+                pointsLastGameweek: null,
+            },
+        } as DivisionTeamsDocument);
+
+        const result = await generateAutopicksAction({ gameweek: 11 });
+
+        expect(result.success).toBe(true);
+        expect(result.message).toContain('Autopicked 2: ann, bob');
     });
 
     // The two-document case: the latest scored document (GW2) has another
